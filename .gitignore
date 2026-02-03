@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.egg-info/
+.eggs/
+
+# Virtualenv
+.venv/
+venv/
+
+# Env files
+.env
+
+# Test/coverage
+.pytest_cache/
+
+# Editor
+.vscode/
