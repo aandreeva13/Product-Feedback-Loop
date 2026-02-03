@@ -6,6 +6,8 @@ import typer
 from rich import print
 
 from pfl.config import settings
+from pfl.connectors.apple_app_store import AppleAppStoreConnector
+from pfl.connectors.google_play import GooglePlayConnector
 from pfl.connectors.tavily_client import TavilyClient
 from pfl.connectors.trustpilot import TrustpilotConnector
 from pfl.connectors.tripadvisor import TripadvisorConnector
@@ -34,6 +36,10 @@ def collect(source: Source, target: str, limit: int = 25):
             connector = TrustpilotConnector(tavily)
         elif source == Source.tripadvisor:
             connector = TripadvisorConnector(tavily)
+        elif source == Source.google_play:
+            connector = GooglePlayConnector(tavily=tavily)
+        elif source == Source.apple_app_store:
+            connector = AppleAppStoreConnector(tavily=tavily)
         else:
             raise typer.BadParameter(f"Unsupported source: {source}")
 

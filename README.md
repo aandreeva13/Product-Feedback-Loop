@@ -50,6 +50,34 @@ Alternatively, for local dev you can copy `.env.example` to `.env` and use a run
 python -m pip install -e .
 ```
 
+## Local UI + API (FastAPI + React)
+
+### Start the API
+
+Requires `PFL_DATABASE_URL` (and for web sources, `PFL_TAVILY_API_KEY`).
+
+Run:
+
+- [`python -m pfl`](src/pfl/__main__.py:1)
+
+API base URL:
+
+- `http://localhost:8000`
+
+### Start the UI
+
+Run:
+
+- `cd ui && npm run dev`
+
+UI URL:
+
+- `http://localhost:5173`
+
+### CORS
+
+The API enables CORS for `http://localhost:5173` in [`create_app()`](src/pfl/api.py:121).
+
 ## CLI
 
 Collect reviews (currently uses Tavily search and stores raw extracted text):

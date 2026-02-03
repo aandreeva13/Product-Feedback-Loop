@@ -74,12 +74,8 @@ class LlmClient:
 
         if self.settings.openai_api_key:
             return await self._chat_json_openai(system=system, prompt=prompt)
-        if self.settings.anthropic_api_key:
-            return await self._chat_json_anthropic(system=system, prompt=prompt)
 
-        raise ValueError(
-            "LLM is enabled but no provider key found. Set PFL_OPENAI_API_KEY or PFL_ANTHROPIC_API_KEY."
-        )
+        raise ValueError("LLM is enabled but OpenAI is not configured. Set PFL_OPENAI_API_KEY.")
 
     async def _chat_json_openai(self, *, system: str, prompt: str) -> dict[str, Any]:
         api_key, model = self._openai_key_and_model()
@@ -105,33 +101,3 @@ class LlmClient:
         except Exception as e:  # noqa: BLE001
             raise ValueError(f"LLM did not return valid JSON. Content was: {content[:500]}") from e
 
-    async def _chat_json_anthropic(self, *, system: str, prompt: str) -> dict[str, Any]:
-        api_key, model = self._anthropic_key_and_model()
-
-        # Anthropic Messages API
-        url = "https://api.anthropic.com/v1/messages"
-        headers = {
-            "x-api-key": api_key,
-            "anthropic-version": "2023-06-01",
-            "content-type": "application/json",
-        }
-        payload = {
-            "model": model,
-            "max_tokens": 1024,
-            "temperature": 0.2,
-            "system": system,
-            "messages": [{"role": "user", "content": prompt}],
-        }
-
-        async with httpx.AsyncClient(timeout=60) as client:
-            r = await client.post(url, headers=headers, json=payload)
-            r.raise_for_status()
-            data = r.json()
-
-        # data.content is a list of blocks; for text blocks use .text
-        blocks = data.get("content") or []
-        text = "".join(b.get("text", "") for b in blocks if isinstance(b, dict))
-        try:
-            return _coerce_first_json_obj(text)
-        except Exception as e:  # noqa: BLE001
-            raise ValueError(f"LLM did not return valid JSON. Content was: {text[:500]}") from e

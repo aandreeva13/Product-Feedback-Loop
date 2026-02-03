@@ -7,6 +7,8 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 
 from pfl.config import Settings
+from pfl.connectors.apple_app_store import AppleAppStoreConnector
+from pfl.connectors.google_play import GooglePlayConnector
 from pfl.connectors.tavily_client import TavilyClient
 from pfl.connectors.trustpilot import TrustpilotConnector
 from pfl.connectors.tripadvisor import TripadvisorConnector
@@ -64,6 +66,10 @@ class FeedbackLoopRunner:
             connector = TrustpilotConnector(tavily)
         elif src == Source.tripadvisor:
             connector = TripadvisorConnector(tavily)
+        elif src == Source.google_play:
+            connector = GooglePlayConnector(tavily=tavily)
+        elif src == Source.apple_app_store:
+            connector = AppleAppStoreConnector(tavily=tavily)
         else:
             raise ValueError(f"Unsupported source: {source}")
 
