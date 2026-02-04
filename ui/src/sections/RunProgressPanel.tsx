@@ -93,6 +93,32 @@ function statusChip(status: RunStatusResponse['steps'][number]['state']) {
   }
 }
 
+function computePollMs(prev: RunStatusResponse | null, next: RunStatusResponse | null) {
+  // Poll faster while things are actively changing.
+  // Poll slower when nothing is happening to reduce UI jitter and backend load.
+  if (!next) return 750
+
+  const terminal = next.status === 'done' || next.status === 'failed'
+  if (terminal) return 750
+
+  const hasRunning = next.steps?.some((s) => s.state === 'running')
+  if (hasRunning) return 500
+
+  const progressed = !prev ? true : next.percent !== prev.percent
+  const countsChanged =
+    !prev?.counts ||
+    !next.counts ||
+    prev.counts.fetched !== next.counts.fetched ||
+    prev.counts.analyzed !== next.counts.analyzed ||
+    prev.counts.themes !== next.counts.themes ||
+    prev.counts.stories !== next.counts.stories ||
+    prev.counts.tickets !== next.counts.tickets
+
+  if (progressed || countsChanged) return 650
+
+  return 1500
+}
+
 export function RunProgressPanel(props: { runId: number | null }) {
   const { runId } = props
 
@@ -103,12 +129,14 @@ export function RunProgressPanel(props: { runId: number | null }) {
 
   const percent = status?.percent ?? 0
 
-  const doneOrFailed = useMemo(() => {
+  const isTerminal = useMemo(() => {
     if (!status) return false
     return status.status === 'done' || status.status === 'failed'
   }, [status])
 
   const intervalRef = useRef<number | null>(null)
+  const lastStatusRef = useRef<RunStatusResponse | null>(null)
+  const pollMsRef = useRef<number>(750)
 
   useEffect(() => {
     if (!canPoll) return
@@ -119,30 +147,50 @@ export function RunProgressPanel(props: { runId: number | null }) {
       try {
         const s = await api.getRunStatus(runId!)
         if (!active) return
+
+        // IMPORTANT: only adjust polling after the *first* interval is created.
+        // Re-scheduling from inside the very first tick can prevent the normal
+        // interval from being established in some browsers.
+        const prev = lastStatusRef.current
+        lastStatusRef.current = s
+        pollMsRef.current = computePollMs(prev, s)
+
         setStatus(s)
         setError(null)
 
-        // Stop polling immediately on completion.
-        if (s.status === 'done' || s.status === 'failed') {
-          if (intervalRef.current != null) {
-            window.clearInterval(intervalRef.current)
-            intervalRef.current = null
-          }
+        // Keep polling even on terminal state.
+        // Backend may report terminal before all result rows/counts are committed,
+        // and we don't want the UI to freeze with stale values.
+
+        if (intervalRef.current != null && prev != null) {
+          window.clearInterval(intervalRef.current)
+          intervalRef.current = window.setInterval(tick, pollMsRef.current)
         }
       } catch (e) {
         if (!active) return
         setError(e instanceof Error ? e.message : 'Failed to load status')
+
+        // Back off slightly on errors.
+        pollMsRef.current = 2000
+        if (intervalRef.current != null) {
+          window.clearInterval(intervalRef.current)
+          intervalRef.current = window.setInterval(tick, pollMsRef.current)
+        }
       }
     }
 
-    // Avoid duplicate intervals on re-render.
+    // Always restart polling when runId changes.
     if (intervalRef.current != null) {
       window.clearInterval(intervalRef.current)
       intervalRef.current = null
     }
 
+    // Reset polling heuristics on run change.
+    lastStatusRef.current = null
+    pollMsRef.current = 750
+
     tick()
-    intervalRef.current = window.setInterval(tick, 1500)
+    intervalRef.current = window.setInterval(tick, pollMsRef.current)
 
     return () => {
       active = false
@@ -152,6 +200,11 @@ export function RunProgressPanel(props: { runId: number | null }) {
       }
     }
   }, [canPoll, runId])
+
+  // Never stop polling on terminal state.
+  // Reason: backend can mark the run terminal before downstream tables/counts are committed,
+  // so the UI would freeze at 0% (or stale counts) even though subsequent GETs would show updates.
+  // The run is immutable once fully committed; continuing to poll is harmless.
 
   if (!canPoll) return null
 
@@ -173,16 +226,25 @@ export function RunProgressPanel(props: { runId: number | null }) {
 
           <Box>
             <LinearProgress variant="determinate" value={percent} />
-            <Stack direction="row" spacing={1} alignItems="center" justifyContent="space-between" sx={{ mt: 1 }}>
+            <Stack
+              direction={{ xs: 'column', md: 'row' }}
+              spacing={1}
+              alignItems={{ md: 'center' }}
+              justifyContent="space-between"
+              sx={{ mt: 1 }}
+            >
               <Typography variant="body2" color="text.secondary">
                 {percent}% complete
               </Typography>
               {!!status?.counts && (
-                <Typography variant="body2" color="text.secondary">
+                <Typography variant="body2" color="text.secondary" sx={{ textAlign: { xs: 'left', md: 'right' } }}>
                   {status.counts.fetched} fetched • {status.counts.analyzed} analyzed • {status.counts.themes} themes • {status.counts.stories} stories • {status.counts.tickets} tickets
                 </Typography>
               )}
             </Stack>
+            <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.5 }}>
+              Polling every {Math.round(pollMsRef.current)}ms
+            </Typography>
           </Box>
 
           <Stack spacing={1}>
@@ -219,7 +281,7 @@ export function RunProgressPanel(props: { runId: number | null }) {
             })}
           </Stack>
 
-          {status && doneOrFailed && (
+          {status && isTerminal && (
             <Stack direction={{ xs: 'column', md: 'row' }} spacing={1} justifyContent="flex-end">
               <Button component={RouterLink} to={`/runs/${runId}/results`} variant="contained">
                 View Results

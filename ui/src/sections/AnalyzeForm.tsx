@@ -6,7 +6,6 @@ import {
   Button,
   Card,
   CardContent,
-  Checkbox,
   FormControl,
   FormControlLabel,
   FormLabel,
@@ -75,11 +74,9 @@ export function AnalyzeForm() {
   const [target, setTarget] = useState('')
   const [focusKeywords, setFocusKeywords] = useState('')
 
-  const [reviewCount, setReviewCount] = useState(50)
+  const [reviewCount, setReviewCount] = useState(10)
   const [rating, setRating] = useState<number | null>(null)
   const [periodDays, setPeriodDays] = useState<number | null>(30)
-  const [onlyNegative, setOnlyNegative] = useState(false)
-  const [onlyRecent, setOnlyRecent] = useState(false)
 
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
@@ -137,8 +134,6 @@ export function AnalyzeForm() {
         filters: {
           rating,
           period_days: periodDays,
-          only_negative: onlyNegative,
-          only_recent: onlyRecent,
         },
         focus_keywords: focusKeywords.trim() ? focusKeywords.trim() : null,
         // Hard requirement: LLM is always ON for relevant agents.
@@ -290,15 +285,6 @@ export function AnalyzeForm() {
 
             <Grid size={{ xs: 12 }}>
               <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} alignItems={{ sm: 'center' }}>
-                <FormControlLabel
-                  control={<Checkbox checked={onlyNegative} onChange={(e) => setOnlyNegative(e.target.checked)} />}
-                  label="Only negative (1–2 stars)"
-                />
-                <FormControlLabel
-                  control={<Checkbox checked={onlyRecent} onChange={(e) => setOnlyRecent(e.target.checked)} />}
-                  label="Only recent (last 7 days)"
-                />
-
                 <Tooltip title="If some filters aren't supported by the connector, the backend may ignore them or return warnings.">
                   <Box sx={{ ml: { sm: 'auto' }, color: 'text.secondary', display: 'flex', alignItems: 'center', gap: 0.5 }}>
                     <InfoOutlinedIcon fontSize="small" />

@@ -18,7 +18,7 @@ import {
 
 import { api } from '../utils/api'
 
-type ApiSource = 'trustpilot' | 'tripadvisor' | 'google_play' | 'app_store' | 'manual'
+type ApiSource = 'trustpilot' | 'tripadvisor' | 'google_play' | 'apple_app_store' | 'manual'
 
 export function SourceSelectionPanel() {
   const navigate = useNavigate()
@@ -88,7 +88,7 @@ export function SourceSelectionPanel() {
                 <MenuItem value="trustpilot">Trustpilot</MenuItem>
                 <MenuItem value="tripadvisor">Tripadvisor</MenuItem>
                 <MenuItem value="google_play">Google Play (stub)</MenuItem>
-                <MenuItem value="app_store">App Store (stub)</MenuItem>
+                <MenuItem value="apple_app_store">App Store (stub)</MenuItem>
                 <MenuItem value="manual">Manual (stub)</MenuItem>
               </Select>
             </FormControl>

@@ -88,17 +88,85 @@ export function ResultsDashboard(props: { runId: number }) {
     return m
   }, [stories])
 
-  const criticalThemes = themes.filter((t) => t.priority_bucket === 'P0')
-  const highThemes = themes.filter((t) => t.priority_bucket === 'P1')
+  // Memoize filtered arrays so they remain referentially stable unless `themes` changes.
+  // Without this, the hydrate effect below can re-run on every render (new array identity),
+  // repeatedly fetching theme details and eventually freezing the UI.
+  const normalizeBucket = (bucket: unknown) => String(bucket ?? '').trim().toUpperCase()
+
+  // "Critical issues" in summary is based on analyzed item severity, not theme priority.
+  // The prioritized-themes endpoint only returns `priority_bucket` today, so a run can have
+  // critical analyzed items even when *no* theme is bucketed as P0.
+  //
+  // To ensure the section is never empty when critical issues exist, we:
+  // 1) Use P0/P1 from the prioritized themes when available.
+  // 2) Fall back to pulling the top themes for critical severity from the analyzed-items endpoint.
+  const getThemeBucket = (t: (typeof themes)[number]) => normalizeBucket(t.priority_bucket)
+
+  const criticalThemes = useMemo(() => themes.filter((t) => getThemeBucket(t) === 'P0'), [themes])
+  const highThemes = useMemo(() => themes.filter((t) => getThemeBucket(t) === 'P1'), [themes])
+
+  const [criticalFallbackThemes, setCriticalFallbackThemes] = useState<string[]>([])
 
   const [criticalCards, setCriticalCards] = useState<ThemeCardModel[]>([])
   const [highCards, setHighCards] = useState<ThemeCardModel[]>([])
+
+  const themeKeys = useMemo(
+    () => `${criticalThemes.map((t) => t.theme).join('|')}::${highThemes.map((t) => t.theme).join('|')}`,
+    [criticalThemes, highThemes]
+  )
+
+  // Compute the real critical themes from analyzed items when the run has critical issues
+  // but no P0 themes are produced by the prioritizer.
+  useEffect(() => {
+    let active = true
+
+    async function loadFallbackCriticalThemes() {
+      // If we already have P0 themes, no fallback needed.
+      if (criticalThemes.length > 0) {
+        if (active) setCriticalFallbackThemes([])
+        return
+      }
+
+      // If summary isn't loaded yet, do nothing.
+      const critCount = Number(summary?.critical_issues ?? 0)
+      if (!Number.isFinite(critCount) || critCount <= 0) {
+        if (active) setCriticalFallbackThemes([])
+        return
+      }
+
+      try {
+        const items = await api.getAnalyzedItems(runId)
+        const counts = new Map<string, number>()
+        for (const it of items) {
+          if (String(it.severity).toUpperCase() !== 'CRITICAL') continue
+          const th = String(it.theme ?? '').trim()
+          if (!th) continue
+          counts.set(th, (counts.get(th) ?? 0) + 1)
+        }
+
+        const top = [...counts.entries()]
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 5)
+          .map(([t]) => t)
+
+        if (active) setCriticalFallbackThemes(top)
+      } catch {
+        if (active) setCriticalFallbackThemes([])
+      }
+    }
+
+    loadFallbackCriticalThemes()
+
+    return () => {
+      active = false
+    }
+  }, [runId, summary?.critical_issues, criticalThemes.length])
 
   useEffect(() => {
     let active = true
 
     async function hydrate() {
-      const toCard = async (t: (typeof themes)[number]): Promise<ThemeCardModel> => {
+      const toCard = async (t: (typeof themes)[number], bucketOverride?: string): Promise<ThemeCardModel> => {
         // Quotes/sentiment/type come from the theme detail endpoint.
         // Keep this lightweight: only fetch details for P0/P1.
         try {
@@ -119,7 +187,7 @@ export function ResultsDashboard(props: { runId: number }) {
           const story = storyByTheme.get(t.theme)
           return {
             theme: t.theme,
-            priority_bucket: t.priority_bucket,
+            priority_bucket: bucketOverride ?? t.priority_bucket,
             priority_score: t.priority_score,
             rationale: t.rationale,
             evidence: t.evidence,
@@ -132,7 +200,7 @@ export function ResultsDashboard(props: { runId: number }) {
           const story = storyByTheme.get(t.theme)
           return {
             theme: t.theme,
-            priority_bucket: t.priority_bucket,
+            priority_bucket: bucketOverride ?? t.priority_bucket,
             priority_score: t.priority_score,
             rationale: t.rationale,
             evidence: t.evidence,
@@ -142,9 +210,15 @@ export function ResultsDashboard(props: { runId: number }) {
         }
       }
 
+      const fallbackCritThemes = criticalFallbackThemes
+        .map((name) => themes.find((t) => t.theme === name))
+        .filter(Boolean) as (typeof themes)[number][]
+
+      const critSource = criticalThemes.length > 0 ? criticalThemes : fallbackCritThemes
+
       const [crit, high] = await Promise.all([
-        Promise.all(criticalThemes.map(toCard)),
-        Promise.all(highThemes.map(toCard)),
+        Promise.all(critSource.map((t) => toCard(t, criticalThemes.length > 0 ? undefined : 'P0'))),
+        Promise.all(highThemes.map((t) => toCard(t))),
       ])
 
       if (!active) return
@@ -157,7 +231,7 @@ export function ResultsDashboard(props: { runId: number }) {
     return () => {
       active = false
     }
-  }, [runId, criticalThemes, highThemes, storyByTheme])
+  }, [runId, themeKeys, storyByTheme, criticalFallbackThemes])
 
   async function onExport() {
     setExporting(true)

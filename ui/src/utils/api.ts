@@ -159,7 +159,7 @@ export async function apiSmokeTest(): Promise<{ ok: boolean; failures: ApiDebugI
 }
 
 export type CreateRunPayload = {
-  source: 'trustpilot' | 'tripadvisor' | 'google_play' | 'app_store' | 'manual'
+  source: 'trustpilot' | 'tripadvisor' | 'google_play' | 'apple_app_store' | 'manual'
   target: string
   item_limit: number
   filters: {

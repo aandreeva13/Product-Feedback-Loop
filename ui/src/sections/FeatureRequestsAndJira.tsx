@@ -52,7 +52,11 @@ export function FeatureRequestsAndJira(props: { runId: number }) {
     let active = true
 
     async function load() {
-      const candidates = themes.filter((t) => t.priority_bucket === 'P2' || t.priority_bucket === 'P3')
+      const normalizeBucket = (bucket: unknown) => String(bucket ?? '').trim().toUpperCase()
+      const candidates = themes.filter((t) => {
+        const b = normalizeBucket(t.priority_bucket)
+        return b === 'P2' || b === 'P3'
+      })
 
       const detailed = await Promise.all(
         candidates.map(async (t) => {
@@ -82,8 +86,11 @@ export function FeatureRequestsAndJira(props: { runId: number }) {
       )
 
       const inferredFeatures = detailed
-        .filter((d) => d.topIntent === 'FeatureRequest' || d.priority_bucket === 'P2' || d.priority_bucket === 'P3')
-        .map((d) => ({ theme: d.theme, sentiment: d.sentiment, priority_bucket: d.priority_bucket }))
+        .filter((d) => {
+          const b = normalizeBucket(d.priority_bucket)
+          return d.topIntent === 'FeatureRequest' || b === 'P2' || b === 'P3'
+        })
+        .map((d) => ({ theme: d.theme, sentiment: d.sentiment, priority_bucket: normalizeBucket(d.priority_bucket) }))
 
       if (!active) return
       setFeatureRows(inferredFeatures)
@@ -99,7 +106,8 @@ export function FeatureRequestsAndJira(props: { runId: number }) {
   const jiraRows = useMemo(() => {
     return jira.map((j) => {
       const story = storyByTheme.get(j.theme)
-      const prio = themes.find((t) => t.theme === j.theme)?.priority_bucket ?? '—'
+      const prioRaw = themes.find((t) => t.theme === j.theme)?.priority_bucket
+      const prio = prioRaw ? String(prioRaw).trim().toUpperCase() : '—'
 
       return {
         issue_key: j.issue_key,

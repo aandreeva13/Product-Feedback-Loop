@@ -171,8 +171,13 @@ def _infer_step_statuses(
 
     steps: list[StatusStep] = []
 
-    # Step 1: fetching is done once we have any raw reviews.
-    step1_done = fetched > 0
+    # Step 1: fetching should become "done" even if 0 rows were collected.
+    # For web sources it is valid to have zero matches, and the pipeline still finished.
+    #
+    # Since this MVP runs the entire pipeline in-process, we can infer collector completion
+    # from the presence of the step-6 notification record (which is always inserted).
+    step1_done = (fetched > 0) or (notif > 0)
+
     steps.append(
         StatusStep(
             index=1,

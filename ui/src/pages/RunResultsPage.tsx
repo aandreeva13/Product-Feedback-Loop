@@ -12,6 +12,10 @@ export function RunResultsPage() {
   const { runId } = useParams()
   const resolvedRunId = useMemo(() => Number(runId), [runId])
 
+  const onViewFullReport = () => {
+    navigate(`/runs/${resolvedRunId}/report`)
+  }
+
   const backToAnalyze = () => {
     try {
       window.localStorage.removeItem('pfl:lastRunId')
@@ -58,7 +62,7 @@ export function RunResultsPage() {
           <Button component={RouterLink} to="/" variant="outlined">
             Analyze More
           </Button>
-          <Button component="a" href={`/api/runs/${resolvedRunId}/export`} variant="contained">
+          <Button variant="contained" onClick={onViewFullReport}>
             View Full Report
           </Button>
         </Stack>
