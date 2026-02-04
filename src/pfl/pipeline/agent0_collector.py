@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from datetime import datetime
 
 from pfl.config import Settings
 from pfl.connectors.base import Connector
 from pfl.pipeline.collector import Collector
+
+logger = logging.getLogger("pfl.agent0")
 
 
 @dataclass(frozen=True)
@@ -30,5 +33,11 @@ class Agent0Collector:
         limit: int,
         since: datetime | None = None,
     ) -> dict:
+        logger.debug(
+            "agent0.collect.wrapper_start",
+            extra={"run_id": run_id, "source": source, "target": target, "limit": limit, "since": str(since) if since else None},
+        )
         collector = Collector(settings=self.settings, connector=self.connector)
-        return await collector.collect(run_id=run_id, source=source, target=target, limit=limit, since=since)
+        out = await collector.collect(run_id=run_id, source=source, target=target, limit=limit, since=since)
+        logger.debug("agent0.collect.wrapper_done", extra={"run_id": run_id, **out})
+        return out

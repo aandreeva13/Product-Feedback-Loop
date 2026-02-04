@@ -20,36 +20,49 @@ class TrustpilotConnector(Connector):
         # NOTE: Trustpilot blocks heavily; this relies on Tavily extraction.
         # We search for relevant review pages for the target domain/company.
         query = f"site:trustpilot.com {params.target} reviews"
-        res = await self._tavily.search(query, max_results=min(10, max(3, params.limit // 5)))
+
+        # Hard cap on Tavily pages; keep small for speed/cost.
+        max_pages = max(1, int(params.max_pages))
+        per_page = 5
 
         out: list[RawReview] = []
-        for item in res.get("results", []):
-            url = item.get("url")
-            raw = item
-            raw_content = (item.get("raw_content") or "").strip()
-            if not raw_content:
-                continue
-
-            # Heuristic parsing: since Tavily returns unstructured text, we store it as body.
-            # A stronger implementation would parse individual reviews.
-            source_ref = sha256((url or raw_content[:200]).encode("utf-8")).hexdigest()[:24]
-
-            out.append(
-                RawReview(
-                    source=Source.trustpilot,
-                    source_ref=source_ref,
-                    url=url,
-                    author=None,
-                    title=item.get("title"),
-                    body=raw_content,
-                    rating=None,
-                    language=None,
-                    created_at=_try_parse_dt(item.get("published_date")),
-                    raw=raw,
-                )
+        for page in range(max_pages):
+            # Tavily doesn't expose pagination; approximate by widening query.
+            res = await self._tavily.search(
+                f"{query} page {page + 1}",
+                max_results=min(per_page, max(1, params.limit - len(out))),
             )
+
+            for item in res.get("results", []):
+                url = item.get("url")
+                raw = item
+                raw_content = (item.get("raw_content") or "").strip()
+                if not raw_content:
+                    continue
+
+                # Heuristic parsing: since Tavily returns unstructured text, we store it as body.
+                # A stronger implementation would parse individual reviews.
+                source_ref = sha256((url or raw_content[:200]).encode("utf-8")).hexdigest()[:24]
+
+                out.append(
+                    RawReview(
+                        source=Source.trustpilot,
+                        source_ref=source_ref,
+                        url=url,
+                        author=None,
+                        title=item.get("title"),
+                        body=raw_content,
+                        rating=None,
+                        language=None,
+                        created_at=_try_parse_dt(item.get("published_date")),
+                        raw=raw,
+                    )
+                )
+                if len(out) >= params.limit:
+                    return out
+
             if len(out) >= params.limit:
-                break
+                return out
 
         return out
 

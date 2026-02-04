@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link as RouterLink } from 'react-router-dom'
 import {
   Alert,
@@ -108,6 +108,8 @@ export function RunProgressPanel(props: { runId: number | null }) {
     return status.status === 'done' || status.status === 'failed'
   }, [status])
 
+  const intervalRef = useRef<number | null>(null)
+
   useEffect(() => {
     if (!canPoll) return
 
@@ -119,17 +121,35 @@ export function RunProgressPanel(props: { runId: number | null }) {
         if (!active) return
         setStatus(s)
         setError(null)
+
+        // Stop polling immediately on completion.
+        if (s.status === 'done' || s.status === 'failed') {
+          if (intervalRef.current != null) {
+            window.clearInterval(intervalRef.current)
+            intervalRef.current = null
+          }
+        }
       } catch (e) {
         if (!active) return
         setError(e instanceof Error ? e.message : 'Failed to load status')
       }
     }
 
+    // Avoid duplicate intervals on re-render.
+    if (intervalRef.current != null) {
+      window.clearInterval(intervalRef.current)
+      intervalRef.current = null
+    }
+
     tick()
-    const id = window.setInterval(tick, 1500)
+    intervalRef.current = window.setInterval(tick, 1500)
+
     return () => {
       active = false
-      window.clearInterval(id)
+      if (intervalRef.current != null) {
+        window.clearInterval(intervalRef.current)
+        intervalRef.current = null
+      }
     }
   }, [canPoll, runId])
 

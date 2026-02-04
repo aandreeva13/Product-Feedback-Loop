@@ -23,9 +23,9 @@ import {
 } from '@mui/material'
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined'
 
-import { ApiError, api } from '../utils/api'
+import { ApiError, apiFetch } from '../utils/api'
 
-type ApiSource = 'trustpilot' | 'tripadvisor' | 'google_play' | 'app_store' | 'manual'
+type ApiSource = 'trustpilot' | 'tripadvisor' | 'google_play' | 'apple_app_store' | 'manual'
 
 const SOURCE_META: Record<Exclude<ApiSource, 'manual'> | 'manual', { label: string; placeholder: string; supported: boolean }> = {
   trustpilot: {
@@ -40,13 +40,13 @@ const SOURCE_META: Record<Exclude<ApiSource, 'manual'> | 'manual', { label: stri
   },
   google_play: {
     label: 'Google Play',
-    placeholder: 'https://play.google.com/store/apps/details?id=com.company.app',
-    supported: false,
+    placeholder: 'https://play.google.com/store/apps/details?id=com.example.app',
+    supported: true,
   },
-  app_store: {
+  apple_app_store: {
     label: 'App Store',
-    placeholder: 'https://apps.apple.com/app/id123456789',
-    supported: false,
+    placeholder: 'https://apps.apple.com/us/app/app-name/id123456789',
+    supported: true,
   },
   manual: {
     label: 'Manual',
@@ -87,11 +87,39 @@ export function AnalyzeForm() {
   const placeholder = useMemo(() => SOURCE_META[source].placeholder, [source])
   const sourceSupported = useMemo(() => SOURCE_META[source].supported, [source])
 
+  const targetValidationError = useMemo(() => {
+    const t = target.trim()
+    if (!t) return null
+
+    if (source === 'google_play') {
+      const looksLikeUrl = /play\.google\.com\/store\/apps\/details\?id=/.test(t)
+      const looksLikePkg = /^[a-zA-Z0-9_]+(\.[a-zA-Z0-9_]+)+$/.test(t)
+      if (!looksLikeUrl && !looksLikePkg) {
+        return 'Google Play target must be a Play Store URL or a package name like com.example.app.'
+      }
+    }
+
+    if (source === 'apple_app_store') {
+      const hasDomain = /apps\.apple\.com\//.test(t)
+      const hasId = /\bid\d{6,}\b/.test(t) || /^\d{6,}$/.test(t)
+      if (!hasDomain && !hasId) {
+        return 'App Store target must be an apps.apple.com URL or an app id like 123456789 / id123456789.'
+      }
+    }
+
+    return null
+  }, [source, target])
+
   async function onSubmit() {
     setError(null)
 
     if (!target.trim()) {
       setError('Company / App URL is required.')
+      return
+    }
+
+    if (targetValidationError) {
+      setError(targetValidationError)
       return
     }
 
@@ -102,7 +130,7 @@ export function AnalyzeForm() {
 
     setLoading(true)
     try {
-      const res = await api.createRun({
+      const payload = {
         source,
         target: target.trim(),
         item_limit: reviewCount,
@@ -115,14 +143,28 @@ export function AnalyzeForm() {
         focus_keywords: focusKeywords.trim() ? focusKeywords.trim() : null,
         // Hard requirement: LLM is always ON for relevant agents.
         use_llm: true,
-      })
+      } as const
 
-      localStorage.setItem('pfl:lastRunId', String(res.run_id))
-      // Keep the processing panel visible on the home page.
-      navigate(`/`, { replace: true })
+      const data = (await apiFetch('/api/runs', { method: 'POST', body: JSON.stringify(payload) })) as { run_id?: number }
+
+      console.log('run_id from API:', data.run_id)
+
+      if (!data?.run_id) {
+        throw new Error('Missing run_id in /api/runs response: ' + JSON.stringify(data))
+      }
+
+      // Source of truth is the route param; do not persist "current run" in localStorage.
+      navigate(`/runs/${data.run_id}/processing`, { replace: true })
     } catch (e) {
       if (e instanceof ApiError) {
-        setError(`${e.message}`)
+        if (e.message.toLowerCase().includes('network/cors')) {
+          setError('network/CORS error: cannot reach backend')
+        } else if (typeof e.debug?.status === 'number') {
+          setError(`HTTP ${e.debug.status}`)
+        } else {
+          setError(e.message)
+        }
+        // Detailed error is always in console via apiFetch logger.
       } else {
         setError(e instanceof Error ? e.message : 'Failed to start run')
       }
@@ -149,11 +191,20 @@ export function AnalyzeForm() {
           <Box>
             <FormControl>
               <FormLabel sx={{ mb: 0.5, fontWeight: 700 }}>Source</FormLabel>
-              <RadioGroup row value={source} onChange={(e) => setSource(e.target.value as ApiSource)}>
+              <RadioGroup
+                row
+                value={source}
+                onChange={(e) => {
+                  const next = e.target.value as ApiSource
+                  setSource(next)
+                  setTarget('')
+                  setError(null)
+                }}
+              >
                 <FormControlLabel value="trustpilot" control={<Radio />} label="Trustpilot" />
                 <FormControlLabel value="tripadvisor" control={<Radio />} label="TripAdvisor" />
-                <FormControlLabel value="google_play" control={<Radio />} label="Google Play" disabled />
-                <FormControlLabel value="app_store" control={<Radio />} label="App Store" disabled />
+                <FormControlLabel value="google_play" control={<Radio />} label="Google Play" />
+                <FormControlLabel value="apple_app_store" control={<Radio />} label="App Store" />
                 <FormControlLabel value="manual" control={<Radio />} label="Manual" disabled />
               </RadioGroup>
             </FormControl>
@@ -168,6 +219,8 @@ export function AnalyzeForm() {
                 value={target}
                 onChange={(e) => setTarget(e.target.value)}
                 placeholder={placeholder}
+                error={Boolean(targetValidationError)}
+                helperText={targetValidationError ?? ' '}
               />
             </Grid>
             <Grid size={{ xs: 12, md: 4 }}>

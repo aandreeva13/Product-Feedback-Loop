@@ -13,6 +13,9 @@ class CollectParams:
     target: str
     limit: int = 50
     since: datetime | None = None
+    # Agent0 optimization knobs
+    max_pages: int = 5
+    concurrency: int = 4
 
 
 class Connector(ABC):

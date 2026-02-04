@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+
 from dataclasses import dataclass
 
 from sqlalchemy import create_engine, text
@@ -12,12 +13,21 @@ from pfl.connectors.google_play import GooglePlayConnector
 from pfl.connectors.tavily_client import TavilyClient
 from pfl.connectors.trustpilot import TrustpilotConnector
 from pfl.connectors.tripadvisor import TripadvisorConnector
+from pfl.db import (
+    AnalyzedItemRow,
+    JiraSimResultRow,
+    NotificationSimResultRow,
+    PrioritizedThemeRow,
+    RawReviewRow,
+    UserStoryRow,
+)
 from pfl.pipeline.agent0_collector import Agent0Collector
 from pfl.pipeline.agent1_feedback_analyst import FeedbackAnalyst
 from pfl.pipeline.agent2_prioritizer import Prioritizer
 from pfl.pipeline.agent3_user_story_generator import UserStoryGenerator
 from pfl.pipeline.agent4_jira_sim import JiraSimAgent
 from pfl.pipeline.agent5_notification_sim import NotificationSimAgent
+from pfl.pipeline.timing import StageTimer
 from pfl.schemas import Source
 
 
@@ -57,6 +67,8 @@ class FeedbackLoopRunner:
     ) -> dict:
         """Execute Agent 0 -> 5 for the given run_id."""
 
+        run_timer = StageTimer.start(prefix="run", run_id=run_id)
+
         if not self.settings.tavily_api_key:
             raise ValueError("PFL_TAVILY_API_KEY must be set for web sources")
 
@@ -73,33 +85,56 @@ class FeedbackLoopRunner:
         else:
             raise ValueError(f"Unsupported source: {source}")
 
-        agent0 = Agent0Collector(settings=self.settings, connector=connector)
-        collect_stats = await agent0.collect(run_id=run_id, source=source, target=target, limit=item_limit)
+        try:
+            agent0 = Agent0Collector(settings=self.settings, connector=connector)
+            collect_stats = await agent0.collect(run_id=run_id, source=source, target=target, limit=item_limit)
 
-        analyst = FeedbackAnalyst(settings=self.settings)
-        inserted_analyzed = await analyst.analyze_run(run_id=run_id, use_llm=use_llm)
+            analyst = FeedbackAnalyst(settings=self.settings)
+            inserted_analyzed = await analyst.analyze_run(run_id=run_id, use_llm=use_llm)
 
-        prioritizer = Prioritizer(settings=self.settings)
-        prioritized = prioritizer.prioritize_run(run_id=run_id, top_n=top_themes)
+            prioritizer = Prioritizer(settings=self.settings)
+            prioritized = prioritizer.prioritize_run(run_id=run_id, top_n=top_themes)
 
-        story_gen = UserStoryGenerator(settings=self.settings)
-        inserted_stories = await story_gen.generate_for_run(run_id=run_id, top_n=top_themes, use_llm=use_llm)
+            story_gen = UserStoryGenerator(settings=self.settings)
+            inserted_stories = await story_gen.generate_for_run(run_id=run_id, top_n=top_themes, use_llm=use_llm)
 
-        jira = JiraSimAgent(settings=self.settings)
-        inserted_jira = jira.simulate_for_run(run_id=run_id)
+            jira = JiraSimAgent(settings=self.settings)
+            inserted_jira = jira.simulate_for_run(run_id=run_id)
 
-        notif = NotificationSimAgent(settings=self.settings)
-        inserted_notif = notif.simulate_for_run(run_id=run_id)
+            notif = NotificationSimAgent(settings=self.settings)
+            inserted_notif = notif.simulate_for_run(run_id=run_id)
 
-        return {
-            "run_id": run_id,
-            "collect": collect_stats,
-            "analyzed_items_inserted": inserted_analyzed,
-            "prioritized_themes": prioritized,
-            "user_stories_inserted": inserted_stories,
-            "jira_sim_results_inserted": inserted_jira,
-            "notification_sim_results_inserted": inserted_notif,
-        }
+            # Final run summary (counts per table) when run completes.
+            engine = self._engine()
+            with Session(engine) as s:
+                raw_cnt = s.query(RawReviewRow).filter(RawReviewRow.run_id == run_id).count()
+                analyzed_cnt = s.query(AnalyzedItemRow).filter(AnalyzedItemRow.run_id == run_id).count()
+                themes_cnt = s.query(PrioritizedThemeRow).filter(PrioritizedThemeRow.run_id == run_id).count()
+                stories_cnt = s.query(UserStoryRow).filter(UserStoryRow.run_id == run_id).count()
+                jira_cnt = s.query(JiraSimResultRow).filter(JiraSimResultRow.run_id == run_id).count()
+                notif_cnt = s.query(NotificationSimResultRow).filter(NotificationSimResultRow.run_id == run_id).count()
+
+            run_timer.done(
+                raw_reviews=raw_cnt,
+                analyzed_items=analyzed_cnt,
+                prioritized_themes=themes_cnt,
+                user_stories=stories_cnt,
+                jira_sim_results=jira_cnt,
+                notification_sim_results=notif_cnt,
+            )
+
+            return {
+                "run_id": run_id,
+                "collect": collect_stats,
+                "analyzed_items_inserted": inserted_analyzed,
+                "prioritized_themes": prioritized,
+                "user_stories_inserted": inserted_stories,
+                "jira_sim_results_inserted": inserted_jira,
+                "notification_sim_results_inserted": inserted_notif,
+            }
+        except Exception as e:
+            run_timer.failed(error=e)
+            raise
 
 
 def run_feedbackloop_sync(

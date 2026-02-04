@@ -57,8 +57,8 @@ export function SourceSelectionPanel() {
         use_llm: true,
       })
 
-      localStorage.setItem('pfl:lastRunId', String(res.run_id))
-      navigate(`/runs/${res.run_id}/results`)
+      // Source of truth is the route param; do not persist "current run" in localStorage.
+      navigate(`/runs/${res.run_id}/processing`)
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to create run')
     } finally {

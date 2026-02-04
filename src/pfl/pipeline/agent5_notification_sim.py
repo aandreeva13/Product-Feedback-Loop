@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 
 from sqlalchemy import create_engine, select
@@ -12,6 +13,9 @@ from pfl.db import (
     NotificationSimResultRow,
     PrioritizedThemeRow,
 )
+from pfl.pipeline.timing import StageTimer
+
+logger = logging.getLogger("pfl.agent5")
 
 
 @dataclass(frozen=True)
@@ -28,36 +32,39 @@ class NotificationSimAgent:
         - Produces preview strings + payload JSON with message blocks and related SIM issue keys.
         - Persists to notification_sim_results.
         """
+        t = StageTimer.start(prefix="agent5.notify_sim", run_id=run_id)
+        try:
+            logger.debug("agent5.notify_sim.start", extra={"run_id": run_id})
+            engine = self._engine()
 
-        engine = self._engine()
+            # Keep all ORM usage within the active Session/transaction.
+            with Session(engine) as s, s.begin():
+                critical_items = list(
+                    s.execute(
+                        select(AnalyzedItemRow)
+                        .where(AnalyzedItemRow.run_id == run_id)
+                        .where(AnalyzedItemRow.severity == "CRITICAL")
+                        .order_by(AnalyzedItemRow.id.asc())
+                    ).scalars()
+                )
 
-        with Session(engine) as s, s.begin():
-            critical_items = list(
-                s.execute(
-                    select(AnalyzedItemRow)
-                    .where(AnalyzedItemRow.run_id == run_id)
-                    .where(AnalyzedItemRow.severity == "CRITICAL")
-                    .order_by(AnalyzedItemRow.id.asc())
-                ).scalars()
-            )
+                p0_themes = list(
+                    s.execute(
+                        select(PrioritizedThemeRow)
+                        .where(PrioritizedThemeRow.run_id == run_id)
+                        .where(PrioritizedThemeRow.priority_bucket == "P0")
+                        .order_by(PrioritizedThemeRow.priority_score.desc())
+                    ).scalars()
+                )
 
-            p0_themes = list(
-                s.execute(
-                    select(PrioritizedThemeRow)
-                    .where(PrioritizedThemeRow.run_id == run_id)
-                    .where(PrioritizedThemeRow.priority_bucket == "P0")
-                    .order_by(PrioritizedThemeRow.priority_score.desc())
-                ).scalars()
-            )
-
-            # For context in the payload: related simulated issue keys
-            issue_keys = list(
-                s.execute(
-                    select(JiraSimResultRow.issue_key)
-                    .where(JiraSimResultRow.run_id == run_id)
-                    .order_by(JiraSimResultRow.id.asc())
-                ).scalars()
-            )
+                # For context in the payload: related simulated issue keys
+                issue_keys = list(
+                    s.execute(
+                        select(JiraSimResultRow.issue_key)
+                        .where(JiraSimResultRow.run_id == run_id)
+                        .order_by(JiraSimResultRow.id.asc())
+                    ).scalars()
+                )
 
             critical_alert_preview: str | None = None
             if critical_items:
@@ -130,4 +137,19 @@ class NotificationSimAgent:
             )
             s.add(row)
             s.flush()
+            logger.debug(
+                "agent5.notify_sim.done",
+                extra={
+                    "run_id": run_id,
+                    "inserted": 1,
+                    "critical_items": len(critical_items),
+                    "p0_themes": len(p0_themes),
+                    "jira": len(issue_keys),
+                },
+            )
+            t.done(inserted=1, critical_items=len(critical_items), p0_themes=len(p0_themes), jira=len(issue_keys))
             return 1
+        except Exception as e:
+            logger.exception("agent5.notify_sim.failed", extra={"run_id": run_id})
+            t.failed(error=e)
+            raise

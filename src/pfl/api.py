@@ -35,7 +35,7 @@ class ApiSource(str, Enum):
     trustpilot = "trustpilot"
     tripadvisor = "tripadvisor"
     google_play = "google_play"
-    app_store = "app_store"
+    apple_app_store = "apple_app_store"
     manual = "manual"
 
 
@@ -61,7 +61,7 @@ class CreateRunResponse(BaseModel):
     run_id: int
 
 
-StepState = Literal["waiting", "running", "done", "failed"]
+StepState = Literal["waiting", "running", "done", "failed", "skipped"]
 RunState = Literal["created", "running", "done", "failed"]
 
 
@@ -70,6 +70,7 @@ class StatusStep(BaseModel):
     label: str
     state: StepState
     detail: str | None = None
+    error: str | None = None
 
 
 class RunStatusResponse(BaseModel):
@@ -112,23 +113,45 @@ def make_jsonable(data: dict[str, Any]) -> dict[str, Any]:
     return json.loads(json.dumps(data, default=to_jsonable))
 
 
-def _infer_step_statuses(*, s: Session, run_id: int, item_limit: int | None) -> tuple[list[StatusStep], dict[str, int], int]:
-    """Fast deterministic inference based on presence/counts of downstream tables.
+def _infer_step_statuses(
+    *,
+    s: Session,
+    run_id: int,
+    item_limit: int | None,
+    run_error: str | None,
+) -> tuple[list[StatusStep], dict[str, int], int]:
+    """Deterministic, ordered inference based on DB evidence.
 
-    Notes:
-    - Designed for frequent UI polling: a handful of COUNT(*) queries.
-    - Without explicit progress events, we mark a step as "done" once it has output rows.
-      Everything else remains "waiting".
+    Rules:
+    - Later steps can never be "done" while an earlier step is still "waiting".
+    - Step state is derived from table evidence for this run_id.
+    - Percent increases monotonically with the number of completed (done or skipped) steps.
+
+    `run_error` is surfaced on step 2 + top-level response.error when the pipeline
+    recorded a failure.
     """
 
     # counts
     fetched = int(s.execute(select(func.count()).select_from(RawReviewRow).where(RawReviewRow.run_id == run_id)).scalar_one())
-    analyzed = int(s.execute(select(func.count()).select_from(AnalyzedItemRow).where(AnalyzedItemRow.run_id == run_id)).scalar_one())
-    themes = int(s.execute(select(func.count()).select_from(PrioritizedThemeRow).where(PrioritizedThemeRow.run_id == run_id)).scalar_one())
+    analyzed = int(
+        s.execute(select(func.count()).select_from(AnalyzedItemRow).where(AnalyzedItemRow.run_id == run_id)).scalar_one()
+    )
+    themes = int(
+        s.execute(select(func.count()).select_from(PrioritizedThemeRow).where(PrioritizedThemeRow.run_id == run_id)).scalar_one()
+    )
     stories = int(s.execute(select(func.count()).select_from(UserStoryRow).where(UserStoryRow.run_id == run_id)).scalar_one())
     tickets = int(s.execute(select(func.count()).select_from(JiraSimResultRow).where(JiraSimResultRow.run_id == run_id)).scalar_one())
     notif = int(
         s.execute(select(func.count()).select_from(NotificationSimResultRow).where(NotificationSimResultRow.run_id == run_id)).scalar_one()
+    )
+
+    # used for notification skipped logic
+    critical_items = int(
+        s.execute(
+            select(func.count()).select_from(AnalyzedItemRow).where(
+                (AnalyzedItemRow.run_id == run_id) & (AnalyzedItemRow.severity == Severity.critical.value)
+            )
+        ).scalar_one()
     )
 
     counts = {
@@ -138,22 +161,105 @@ def _infer_step_statuses(*, s: Session, run_id: int, item_limit: int | None) -> 
         "stories": stories,
         "tickets": tickets,
         "notifications": notif,
+        "critical": critical_items,
     }
 
-    def _step_state(done: bool) -> StepState:
-        return "done" if done else "waiting"
+    def _detail_progress(current: int, total: int | None) -> str | None:
+        if total is None:
+            return None
+        return f"{min(current, total)}/{total}"
 
-    steps: list[StatusStep] = [
-        StatusStep(index=1, label="Fetching reviews", state=_step_state(fetched > 0), detail=(None if item_limit is None else f"{min(fetched, item_limit)}/{item_limit}")),
-        StatusStep(index=2, label="Analyzing feedback", state=_step_state(analyzed > 0), detail=(None if item_limit is None else f"{min(analyzed, item_limit)}/{item_limit}")),
-        StatusStep(index=3, label="Prioritizing issues", state=_step_state(themes > 0), detail=f"{themes} themes"),
-        StatusStep(index=4, label="Generating user stories", state=_step_state(stories > 0), detail=f"{stories}/{themes or 0}"),
-        StatusStep(index=5, label="Creating Jira tickets (sim)", state=_step_state(tickets > 0), detail=("waiting" if tickets == 0 else f"{tickets}")),
-        StatusStep(index=6, label="Creating notifications (sim)", state=_step_state(notif > 0), detail=("waiting" if notif == 0 else f"{notif}")),
-    ]
+    steps: list[StatusStep] = []
 
-    done_count = sum(1 for st in steps if st.state == "done")
-    percent = int(round((done_count / 6) * 100))
+    # Step 1: fetching is done once we have any raw reviews.
+    step1_done = fetched > 0
+    steps.append(
+        StatusStep(
+            index=1,
+            label="Fetching reviews",
+            state=("done" if step1_done else "waiting"),
+            detail=_detail_progress(fetched, item_limit),
+        )
+    )
+
+    # Step 2: analyzing
+    # - waiting if step1 not done
+    # - failed if pipeline recorded an error
+    # - running if step1 done and analyzed < fetched
+    # - done only once analyzed_items >= raw_reviews
+    step2_done = step1_done and fetched > 0 and analyzed >= fetched
+    if not step1_done:
+        step2_state = "waiting"
+    elif run_error:
+        step2_state = "failed"
+    elif step2_done:
+        step2_state = "done"
+    else:
+        step2_state = "running"
+
+    steps.append(
+        StatusStep(
+            index=2,
+            label="Analyzing feedback",
+            state=step2_state,
+            detail=(None if fetched == 0 else f"{min(analyzed, fetched)}/{fetched} analyzed"),
+            error=(run_error if step2_state == "failed" else None),
+        )
+    )
+
+    # Step 3: prioritizing requires at least 1 theme row, and step 2 must be done.
+    step3_done = step2_done and themes > 0
+    steps.append(
+        StatusStep(
+            index=3,
+            label="Prioritizing issues",
+            state=("done" if step3_done else "waiting"),
+            detail=f"{themes} themes",
+        )
+    )
+
+    # Step 4: stories require at least 1 row, and step 3 must be done.
+    step4_done = step3_done and stories > 0
+    steps.append(
+        StatusStep(
+            index=4,
+            label="Generating user stories",
+            state=("done" if step4_done else "waiting"),
+            detail=f"{stories}/{themes or 0}",
+        )
+    )
+
+    # Step 5: jira sim requires at least 1 row, and step 4 must be done.
+    step5_done = step4_done and tickets > 0
+    steps.append(
+        StatusStep(
+            index=5,
+            label="Creating Jira tickets (sim)",
+            state=("done" if step5_done else "waiting"),
+            detail=(None if tickets == 0 else f"{tickets}"),
+        )
+    )
+
+    # Step 6: notifications: done if row exists, OR skipped if there are no critical issues.
+    # Enforce ordering: step 6 cannot complete before step 5.
+    if not step5_done:
+        step6_state: StepState = "waiting"
+        step6_detail: str | None = None
+    else:
+        if notif > 0:
+            step6_state = "done"
+            step6_detail = f"{notif}"
+        elif critical_items == 0:
+            step6_state = "skipped"
+            step6_detail = "no critical issues"
+        else:
+            step6_state = "waiting"
+            step6_detail = None
+
+    steps.append(StatusStep(index=6, label="Creating notifications (sim)", state=step6_state, detail=step6_detail))
+
+    completed = sum(1 for st in steps if st.state in ("done", "skipped"))
+    percent = int(round((completed / 6) * 100))
     return steps, counts, percent
 
 
@@ -209,6 +315,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             extra={"run_id": run_id, "source": source, "target": target, "item_limit": item_limit, "use_llm": use_llm},
         )
         try:
+            # Mark run as started.
+            with Session(state.engine()) as s, s.begin():
+                run = s.get(Run, run_id)
+                if run:
+                    run.status = "running"
+
             # Use asyncio.run in a background thread/task context.
             asyncio.run(
                 runner.run_all(
@@ -220,8 +332,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     top_themes=int(state.settings.top_themes),
                 )
             )
-        except Exception:  # noqa: BLE001
+
+            # Mark run as done.
+            with Session(state.engine()) as s, s.begin():
+                run = s.get(Run, run_id)
+                if run:
+                    run.status = "done"
+        except Exception as e:  # noqa: BLE001
             logger.exception("pipeline failed", extra={"run_id": run_id})
+            # Persist failure to runs.status + runs.stats so /status can report it deterministically.
+            try:
+                with Session(state.engine()) as s, s.begin():
+                    run = s.get(Run, run_id)
+                    if run:
+                        run.status = "failed"
+                        stats = run.stats if isinstance(run.stats, dict) else {}
+                        stats = dict(stats or {})
+                        pipeline = stats.get("pipeline")
+                        pipeline = dict(pipeline) if isinstance(pipeline, dict) else {}
+                        pipeline["last_error"] = f"{type(e).__name__}: {e}"
+                        stats["pipeline"] = pipeline
+                        run.stats = make_jsonable(stats)
+            except Exception:  # noqa: BLE001
+                logger.exception("failed to persist pipeline error", extra={"run_id": run_id})
             raise
         finally:
             logger.info("pipeline end", extra={"run_id": run_id})
@@ -290,12 +423,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             item_limit = req.get("item_limit") if isinstance(req, dict) else None
             item_limit_int = int(item_limit) if isinstance(item_limit, (int, float, str)) and str(item_limit).isdigit() else None
 
-            steps, counts, percent = _infer_step_statuses(s=s, run_id=run_id, item_limit=item_limit_int)
+            last_error = None
+            if isinstance(stats, dict):
+                pipeline = stats.get("pipeline")
+                if isinstance(pipeline, dict):
+                    last_error = pipeline.get("last_error")
+            last_error_str = str(last_error) if last_error else None
+
+            steps, counts, percent = _infer_step_statuses(s=s, run_id=run_id, item_limit=item_limit_int, run_error=last_error_str)
 
             # Run-level status inference.
-            if all(st.state == "done" for st in steps):
-                status: RunState = "done"
-            elif any(st.state == "done" for st in steps):
+            if last_error_str:
+                status: RunState = "failed"
+            elif all(st.state in ("done", "skipped") for st in steps):
+                status = "done"
+            elif any(st.state in ("done", "skipped") for st in steps):
                 status = "running"
             else:
                 status = "created"
@@ -305,7 +447,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 status=status,
                 percent=percent,
                 steps=steps,
-                error=None,
+                error=last_error_str,
                 counts=counts,
             )
 
@@ -320,9 +462,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
             bugs_found = int(
                 s.execute(
-                    select(func.count()).select_from(AnalyzedItemRow).where(
-                        (AnalyzedItemRow.run_id == run_id) & (AnalyzedItemRow.intent == "Bug")
-                    )
+                    select(func.count()).select_from(AnalyzedItemRow).where((AnalyzedItemRow.run_id == run_id) & (AnalyzedItemRow.intent == "Bug"))
                 ).scalar_one()
             )
             features_requested = int(
@@ -347,6 +487,92 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 features_requested=features_requested,
                 critical_issues=critical_issues,
             )
+
+    @app.get("/api/runs/{run_id}/raw-reviews")
+    def raw_reviews(run_id: int) -> list[dict[str, Any]]:
+        with Session(state.engine()) as s:
+            if not s.get(Run, run_id):
+                raise HTTPException(status_code=404, detail="run_id not found")
+
+            rows = s.execute(
+                select(
+                    RawReviewRow.id,
+                    RawReviewRow.source,
+                    RawReviewRow.source_ref,
+                    RawReviewRow.url,
+                    RawReviewRow.author,
+                    RawReviewRow.title,
+                    RawReviewRow.body,
+                    RawReviewRow.rating,
+                    RawReviewRow.language,
+                    RawReviewRow.created_at,
+                    RawReviewRow.collected_at,
+                    RawReviewRow.raw,
+                )
+                .where(RawReviewRow.run_id == run_id)
+                .order_by(RawReviewRow.id.asc())
+            ).all()
+
+            return [
+                {
+                    "id": r.id,
+                    "run_id": run_id,
+                    "source": r.source,
+                    "source_ref": r.source_ref,
+                    "url": r.url,
+                    "author": r.author,
+                    "title": r.title,
+                    "body": r.body,
+                    "rating": r.rating,
+                    "language": r.language,
+                    "created_at": r.created_at,
+                    "collected_at": r.collected_at,
+                    "raw": r.raw,
+                }
+                for r in rows
+            ]
+
+    @app.get("/api/runs/{run_id}/analyzed-items")
+    def analyzed_items(run_id: int) -> list[dict[str, Any]]:
+        with Session(state.engine()) as s:
+            if not s.get(Run, run_id):
+                raise HTTPException(status_code=404, detail="run_id not found")
+
+            rows = s.execute(
+                select(
+                    AnalyzedItemRow.id,
+                    AnalyzedItemRow.source_review_id,
+                    AnalyzedItemRow.raw_source,
+                    AnalyzedItemRow.raw_source_ref,
+                    AnalyzedItemRow.cleaned_text,
+                    AnalyzedItemRow.summary,
+                    AnalyzedItemRow.key_points,
+                    AnalyzedItemRow.intent,
+                    AnalyzedItemRow.sentiment,
+                    AnalyzedItemRow.severity,
+                    AnalyzedItemRow.theme,
+                )
+                .where(AnalyzedItemRow.run_id == run_id)
+                .order_by(AnalyzedItemRow.id.asc())
+            ).all()
+
+            return [
+                {
+                    "id": r.id,
+                    "run_id": run_id,
+                    "source_review_id": r.source_review_id,
+                    "raw_source": r.raw_source,
+                    "raw_source_ref": r.raw_source_ref,
+                    "cleaned_text": r.cleaned_text,
+                    "summary": r.summary,
+                    "key_points": r.key_points,
+                    "intent": r.intent,
+                    "sentiment": r.sentiment,
+                    "severity": r.severity,
+                    "theme": r.theme,
+                }
+                for r in rows
+            ]
 
     @app.get("/api/runs/{run_id}/prioritized-themes")
     def prioritized_themes(run_id: int) -> list[dict[str, Any]]:

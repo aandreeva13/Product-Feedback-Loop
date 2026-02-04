@@ -3,7 +3,6 @@ import { useEffect, useState } from 'react'
 
 import { AppShell } from '../components/AppShell'
 import { AnalyzeForm } from '../sections/AnalyzeForm'
-import { ProcessingPanel } from '../sections/ProcessingPanel'
 import { api, ApiError } from '../utils/api'
 
 export function HomePage() {
@@ -21,9 +20,17 @@ export function HomePage() {
         if (!alive) return
 
         if (e instanceof ApiError) {
-          setBackendError(`Backend not reachable at ${import.meta.env.VITE_API_BASE_URL}. ${e.message}`)
+          const base = String(import.meta.env.VITE_API_BASE_URL ?? '')
+          const details = e.debug?.responseText ? ` Details: ${e.debug.responseText}` : ''
+
+          // Only show network/CORS banner for thrown fetch failures.
+          if (e.message.toLowerCase().includes('network/cors')) {
+            setBackendError(`Backend not reachable at ${base}.${details}`)
+          } else {
+            setBackendError(`Backend HTTP error while probing /api/health at ${base}.${details}`)
+          }
         } else {
-          setBackendError(`Backend not reachable at ${import.meta.env.VITE_API_BASE_URL}.`)
+          setBackendError(`Backend not reachable at ${String(import.meta.env.VITE_API_BASE_URL ?? '')}.`)
         }
       })
 
@@ -37,7 +44,6 @@ export function HomePage() {
       <Stack spacing={3} sx={{ maxWidth: 920, mx: 'auto' }}>
         {backendError && <Alert severity="error">{backendError}</Alert>}
         <AnalyzeForm />
-        <ProcessingPanel />
       </Stack>
     </AppShell>
   )

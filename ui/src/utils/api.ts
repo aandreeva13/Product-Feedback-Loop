@@ -1,4 +1,4 @@
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? "http://localhost:8000"
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL as string | undefined
 
 function mustBaseUrl() {
   if (!API_BASE_URL) throw new Error('VITE_API_BASE_URL is not set')
@@ -23,7 +23,12 @@ export class ApiError extends Error {
   }
 }
 
-async function http<T>(path: string, init?: RequestInit): Promise<T> {
+function shouldDebugLog() {
+  // Always log in dev; optionally enable in prod via VITE_API_DEBUG=true
+  return Boolean(import.meta.env.DEV) || String(import.meta.env.VITE_API_DEBUG ?? '').toLowerCase() === 'true'
+}
+
+export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const url = `${mustBaseUrl()}${path}`
   const method = (init?.method ?? 'GET').toUpperCase()
 
@@ -33,10 +38,6 @@ async function http<T>(path: string, init?: RequestInit): Promise<T> {
   } catch {
     requestBody = init?.body
   }
-
-  // Dev logging (helps diagnose wrong base URL / CORS / network failures)
-  // eslint-disable-next-line no-console
-  console.info('[api]', method, url, requestBody ?? '')
 
   let res: Response
   try {
@@ -48,24 +49,28 @@ async function http<T>(path: string, init?: RequestInit): Promise<T> {
       ...init,
     })
   } catch (e) {
-    // Network / CORS / connection refused
+    // Only treat thrown errors as network/CORS.
     const msg = e instanceof Error ? e.message : String(e)
-    // eslint-disable-next-line no-console
-    console.error('[api] network error', { method, url, requestBody, error: msg })
-    throw new ApiError(`Cannot reach API at ${mustBaseUrl()} (network/CORS error)`, {
-      url,
-      method,
-      requestBody,
-      responseText: msg,
-    })
+    if (shouldDebugLog()) {
+      // eslint-disable-next-line no-console
+      console.error('[apiFetch] network error', { method, url, error: msg })
+    }
+    throw new ApiError('network/CORS error', { url, method, requestBody, responseText: msg })
   }
 
   const responseText = await res.text().catch(() => '')
 
-  if (!res.ok) {
+  if (shouldDebugLog()) {
     // eslint-disable-next-line no-console
-    console.error('[api] http error', { method, url, requestBody, status: res.status, responseText })
-    throw new ApiError(`HTTP ${res.status}: ${responseText || res.statusText}`, {
+    console.info('[apiFetch] response', { method, url, status: res.status, responseText })
+  }
+
+  if (!res.ok) {
+    if (shouldDebugLog()) {
+      // eslint-disable-next-line no-console
+      console.error('[apiFetch] http error', { method, url, status: res.status, responseText })
+    }
+    throw new ApiError(`HTTP ${res.status}`, {
       url,
       method,
       requestBody,
@@ -77,10 +82,16 @@ async function http<T>(path: string, init?: RequestInit): Promise<T> {
   try {
     return (responseText ? (JSON.parse(responseText) as T) : (undefined as T))
   } catch {
-    // eslint-disable-next-line no-console
-    console.warn('[api] non-json response', { method, url, status: res.status, responseText })
+    if (shouldDebugLog()) {
+      // eslint-disable-next-line no-console
+      console.warn('[apiFetch] non-json response', { method, url, status: res.status, responseText })
+    }
     return responseText as unknown as T
   }
+}
+
+async function http<T>(path: string, init?: RequestInit): Promise<T> {
+  return apiFetch<T>(path, init)
 }
 
 export type CreateRunPayload = {
@@ -161,6 +172,37 @@ export type ThemeDetail = {
   related_ticket: null | { issue_key: string; payload: Record<string, unknown> }
 }
 
+export type RawReview = {
+  id: number
+  run_id: number
+  source: string
+  source_ref: string
+  url: string | null
+  author: string | null
+  title: string | null
+  body: string
+  rating: number | null
+  language: string | null
+  created_at: string | null
+  collected_at: string
+  raw: Record<string, unknown>
+}
+
+export type AnalyzedItem = {
+  id: number
+  run_id: number
+  source_review_id: number
+  raw_source: string
+  raw_source_ref: string
+  cleaned_text: string
+  summary: string
+  key_points: unknown
+  intent: string
+  sentiment: string
+  severity: string
+  theme: string
+}
+
 export const api = {
   // Health endpoint used by the UI to verify backend reachability.
   health: () => http<{ status: string }>(`/api/health`),
@@ -174,6 +216,10 @@ export const api = {
   getRunStatus: (runId: number) => http<RunStatusResponse>(`/api/runs/${runId}/status`),
 
   getRunSummary: (runId: number) => http<RunSummaryResponse>(`/api/runs/${runId}/summary`),
+
+  getRawReviews: (runId: number) => http<RawReview[]>(`/api/runs/${runId}/raw-reviews`),
+
+  getAnalyzedItems: (runId: number) => http<AnalyzedItem[]>(`/api/runs/${runId}/analyzed-items`),
 
   getPrioritizedThemes: (runId: number) => http<PrioritizedTheme[]>(`/api/runs/${runId}/prioritized-themes`),
 

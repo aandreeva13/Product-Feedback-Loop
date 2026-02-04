@@ -54,9 +54,7 @@ export function ResultsDashboard(props: { runId: number }) {
   const [error, setError] = useState<string | null>(null)
   const [exporting, setExporting] = useState(false)
 
-  useEffect(() => {
-    localStorage.setItem('pfl:lastRunId', String(runId))
-  }, [runId])
+  // Source of truth is the route param; do not persist "current run" in localStorage.
 
   useEffect(() => {
     let active = true

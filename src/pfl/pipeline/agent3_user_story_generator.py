@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from pfl.config import Settings
 from pfl.connectors.llm_client import LlmClient
 from pfl.db import PrioritizedThemeRow, UserStoryRow
+from pfl.pipeline.timing import StageTimer
 from pfl.schemas import UserStory
 
 
@@ -85,48 +86,71 @@ class UserStoryGenerator:
         Uses LLM with retries + strict JSON parsing through [`LlmClient.chat_json()`](src/pfl/connectors/llm_client.py:1)
         and validates output using [`UserStory`](src/pfl/schemas.py:94). Falls back to deterministic templates.
         """
+        t = StageTimer.start(prefix="agent3.stories", run_id=run_id)
+        try:
+            engine = self._engine()
+            llm = LlmClient(self.settings) if use_llm else None
 
-        engine = self._engine()
-        llm = LlmClient(self.settings) if use_llm else None
+            import logging
 
-        with Session(engine) as s, s.begin():
-            themes = list(
-                s.execute(
-                    select(PrioritizedThemeRow)
-                    .where(PrioritizedThemeRow.run_id == run_id)
-                    .order_by(PrioritizedThemeRow.priority_score.desc())
-                    .limit(top_n)
-                ).scalars()
-            )
+            logger = logging.getLogger("pfl.agent3")
+            logger.debug("agent3.stories.start", extra={"run_id": run_id, "top_n": top_n, "use_llm": use_llm})
 
-            inserted = 0
-            for pt in themes:
-                existing = s.execute(
-                    select(UserStoryRow.id).where(UserStoryRow.run_id == run_id, UserStoryRow.theme == pt.theme)
-                ).first()
-                if existing:
-                    continue
-
-                story: UserStory
-                if llm and use_llm:
-                    try:
-                        story = await _llm_story_with_retries(llm=llm, pt=pt)
-                    except Exception:
-                        story = _fallback_story(pt.theme)
-                else:
-                    story = _fallback_story(pt.theme)
-
-                row = UserStoryRow(
-                    run_id=run_id,
-                    theme=story.theme,
-                    title=story.title,
-                    story=story.story,
-                    acceptance_criteria=story.acceptance_criteria,
-                    edge_cases=story.edge_cases,
-                    non_goals=story.non_goals,
-                    suggested_metrics=story.suggested_metrics,
+            with Session(engine) as s, s.begin():
+                # IMPORTANT: keep all ORM instance access within the active Session.
+                # If we carry ORM instances outside the Session context, SQLAlchemy may
+                # try to lazy-load/refresh attributes and raise DetachedInstanceError.
+                themes = list(
+                    s.execute(
+                        select(PrioritizedThemeRow)
+                        .where(PrioritizedThemeRow.run_id == run_id)
+                        .order_by(PrioritizedThemeRow.priority_score.desc())
+                        .limit(top_n)
+                    ).scalars()
                 )
-                s.add(row)
-                inserted += 1
 
+                inserted = 0
+                for pt in themes:
+                    theme = str(pt.theme)
+
+                    existing = s.execute(
+                        select(UserStoryRow.id).where(
+                            UserStoryRow.run_id == run_id,
+                            UserStoryRow.theme == theme,
+                        )
+                    ).first()
+                    if existing:
+                        continue
+
+                    story: UserStory
+                    if llm and use_llm:
+                        try:
+                            story = await _llm_story_with_retries(llm=llm, pt=pt)
+                        except Exception:
+                            story = _fallback_story(theme)
+                    else:
+                        story = _fallback_story(theme)
+
+                    row = UserStoryRow(
+                        run_id=run_id,
+                        theme=story.theme,
+                        title=story.title,
+                        story=story.story,
+                        acceptance_criteria=story.acceptance_criteria,
+                        edge_cases=story.edge_cases,
+                        non_goals=story.non_goals,
+                        suggested_metrics=story.suggested_metrics,
+                    )
+                    s.add(row)
+                    inserted += 1
+
+            logger.debug(
+                "agent3.stories.done",
+                extra={"run_id": run_id, "inserted": inserted, "themes": len(themes), "top_n": top_n},
+            )
+            t.done(inserted=inserted, themes=len(themes), top_n=top_n)
             return inserted
+        except Exception as e:
+            logger.exception("agent3.stories.failed", extra={"run_id": run_id})
+            t.failed(error=e)
+            raise
