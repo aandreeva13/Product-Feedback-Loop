@@ -11,6 +11,7 @@ type ApiDebugInfo = {
   requestBody?: unknown
   status?: number
   responseText?: string
+  contentType?: string
 }
 
 export class ApiError extends Error {
@@ -58,23 +59,42 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
     throw new ApiError('network/CORS error', { url, method, requestBody, responseText: msg })
   }
 
+  const contentType = res.headers.get('content-type') ?? undefined
   const responseText = await res.text().catch(() => '')
 
   if (shouldDebugLog()) {
     // eslint-disable-next-line no-console
-    console.info('[apiFetch] response', { method, url, status: res.status, responseText })
+    console.info('[apiFetch] response', { method, url, status: res.status, contentType, responseText })
   }
 
   if (!res.ok) {
     if (shouldDebugLog()) {
       // eslint-disable-next-line no-console
-      console.error('[apiFetch] http error', { method, url, status: res.status, responseText })
+      console.error('[apiFetch] http error', { method, url, status: res.status, contentType, responseText })
     }
     throw new ApiError(`HTTP ${res.status}`, {
       url,
       method,
       requestBody,
       status: res.status,
+      contentType,
+      responseText,
+    })
+  }
+
+  // If backend accidentally returns HTML, surface it clearly.
+  const looksLikeHtml = /^\s*</.test(responseText) && /<html|<!doctype html/i.test(responseText)
+  if (looksLikeHtml) {
+    if (shouldDebugLog()) {
+      // eslint-disable-next-line no-console
+      console.error('[apiFetch] unexpected html response', { method, url, status: res.status, contentType, responseText })
+    }
+    throw new ApiError('unexpected HTML response', {
+      url,
+      method,
+      requestBody,
+      status: res.status,
+      contentType,
       responseText,
     })
   }
@@ -84,14 +104,58 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
   } catch {
     if (shouldDebugLog()) {
       // eslint-disable-next-line no-console
-      console.warn('[apiFetch] non-json response', { method, url, status: res.status, responseText })
+      console.warn('[apiFetch] non-json response', { method, url, status: res.status, contentType, responseText })
     }
-    return responseText as unknown as T
+    throw new ApiError('non-JSON response body', {
+      url,
+      method,
+      requestBody,
+      status: res.status,
+      contentType,
+      responseText,
+    })
   }
 }
 
 async function http<T>(path: string, init?: RequestInit): Promise<T> {
   return apiFetch<T>(path, init)
+}
+
+export async function apiSmokeTest(): Promise<{ ok: boolean; failures: ApiDebugInfo[] }> {
+  const failures: ApiDebugInfo[] = []
+
+  const checks: Array<{ method: string; path: string; body?: unknown; allowHttpError?: boolean }> = [
+    { method: 'GET', path: '/api/health' },
+    // Intentionally send invalid payload; FastAPI returns 422 JSON.
+    // This should not fail the smoke test as long as it's JSON (not HTML/404).
+    { method: 'POST', path: '/api/runs', body: { bad: true }, allowHttpError: true },
+  ]
+
+  for (const c of checks) {
+    try {
+      await apiFetch(c.path, {
+        method: c.method,
+        body: c.body ? JSON.stringify(c.body) : undefined,
+      })
+    } catch (e) {
+      if (e instanceof ApiError) {
+        // If we explicitly allow HTTP error (e.g., 422), treat as pass as long as we got a real JSON body.
+        if (c.allowHttpError && typeof e.debug?.status === 'number' && (e.debug.responseText ?? '').trim().startsWith('{')) {
+          continue
+        }
+        failures.push(e.debug)
+      } else {
+        failures.push({ url: `${mustBaseUrl()}${c.path}`, method: c.method, responseText: String(e) })
+      }
+    }
+  }
+
+  const ok = failures.length === 0
+  if (!ok && shouldDebugLog()) {
+    // eslint-disable-next-line no-console
+    console.error('[apiSmokeTest] failures', failures)
+  }
+  return { ok, failures }
 }
 
 export type CreateRunPayload = {

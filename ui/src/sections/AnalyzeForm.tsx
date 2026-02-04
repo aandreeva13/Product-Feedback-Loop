@@ -154,13 +154,15 @@ export function AnalyzeForm() {
       }
 
       // Source of truth is the route param; do not persist "current run" in localStorage.
-      navigate(`/runs/${data.run_id}/processing`, { replace: true })
+      // Use push navigation so browser Back returns to the start screen.
+      navigate(`/runs/${data.run_id}/processing`)
     } catch (e) {
       if (e instanceof ApiError) {
         if (e.message.toLowerCase().includes('network/cors')) {
           setError('network/CORS error: cannot reach backend')
         } else if (typeof e.debug?.status === 'number') {
-          setError(`HTTP ${e.debug.status}`)
+          const body = e.debug?.responseText ? ` Body: ${e.debug.responseText}` : ''
+          setError(`HTTP ${e.debug.status}.${body}`)
         } else {
           setError(e.message)
         }

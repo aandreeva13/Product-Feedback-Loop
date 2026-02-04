@@ -1,22 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Link as RouterLink } from 'react-router-dom'
-import {
-  Button,
-  Card,
-  CardContent,
-  Chip,
-  Divider,
-  Stack,
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableRow,
-  Typography,
-} from '@mui/material'
+import { Card, CardContent, Chip, Divider, Stack, Table, TableBody, TableCell, TableHead, TableRow, Typography } from '@mui/material'
 
 import { api } from '../utils/api'
-import { downloadJson } from '../utils/download'
 
 type FeatureRow = {
   theme: string
@@ -130,10 +115,6 @@ export function FeatureRequestsAndJira(props: { runId: number }) {
     return first?.critical_alert_preview ?? null
   }, [notif])
 
-  async function onViewFullReport() {
-    const payload = await api.exportRunJson(runId)
-    downloadJson(`pfl-run-${runId}.json`, payload)
-  }
 
   return (
     <Stack spacing={2}>
@@ -146,7 +127,7 @@ export function FeatureRequestsAndJira(props: { runId: number }) {
         <CardContent>
           <Stack spacing={1}>
             <Typography variant="subtitle1" fontWeight={800}>
-              Feature Requests
+              FEATURE REQUESTS
             </Typography>
             <Divider />
 
@@ -157,12 +138,17 @@ export function FeatureRequestsAndJira(props: { runId: number }) {
             ) : (
               <Stack spacing={1}>
                 {featureRows.map((f) => (
-                  <Stack key={f.theme} direction={{ xs: 'column', md: 'row' }} spacing={1} alignItems={{ md: 'center' }} justifyContent="space-between">
-                    <Typography fontWeight={700}>{f.theme}</Typography>
-                    <Stack direction="row" spacing={1} flexWrap="wrap">
-                      {f.sentiment && <Chip size="small" color={sentimentChipColor(f.sentiment)} label={f.sentiment} />}
-                      {f.priority_bucket && <Chip size="small" color={priorityChipColor(f.priority_bucket)} label={f.priority_bucket} />}
+                  <Stack key={f.theme} spacing={0.5}>
+                    <Stack direction={{ xs: 'column', md: 'row' }} spacing={1} alignItems={{ md: 'center' }} justifyContent="space-between">
+                      <Typography fontWeight={700}>{f.theme}</Typography>
+                      <Stack direction="row" spacing={1} flexWrap="wrap">
+                        {f.priority_bucket && (
+                          <Chip size="small" color={priorityChipColor(f.priority_bucket)} label={`Priority: ${f.priority_bucket}`} />
+                        )}
+                      </Stack>
                     </Stack>
+                    {f.sentiment && <Chip size="small" color={sentimentChipColor(f.sentiment)} label={`Sentiment: ${f.sentiment}`} />}
+                    <Divider />
                   </Stack>
                 ))}
               </Stack>
@@ -175,7 +161,7 @@ export function FeatureRequestsAndJira(props: { runId: number }) {
       <Card variant="outlined">
         <CardContent>
           <Typography variant="subtitle1" fontWeight={800} sx={{ mb: 1 }}>
-            Generated Jira Tickets (sim)
+            GENERATED JIRA TICKETS
           </Typography>
 
           <Table size="small">
@@ -215,7 +201,7 @@ export function FeatureRequestsAndJira(props: { runId: number }) {
         <CardContent>
           <Stack spacing={1}>
             <Typography variant="subtitle1" fontWeight={800}>
-              Notification status (critical-only)
+              Slack notification
             </Typography>
             <Divider />
 
@@ -234,14 +220,6 @@ export function FeatureRequestsAndJira(props: { runId: number }) {
               </Typography>
             )}
 
-            <Stack direction={{ xs: 'column', md: 'row' }} spacing={1} justifyContent="flex-end" sx={{ pt: 1 }}>
-              <Button component={RouterLink} to="/" variant="outlined">
-                Analyze More
-              </Button>
-              <Button onClick={onViewFullReport} variant="contained">
-                View Full Report
-              </Button>
-            </Stack>
           </Stack>
         </CardContent>
       </Card>

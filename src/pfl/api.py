@@ -11,7 +11,7 @@ from typing import Any, Literal
 
 logger = logging.getLogger("pfl.api")
 
-from fastapi import BackgroundTasks, FastAPI, HTTPException
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from sqlalchemy import create_engine, func, select, text
@@ -270,7 +270,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="Product Feedback Loop API", version="0.1.0")
 
     @app.middleware("http")
-    async def _log_requests(request, call_next):  # type: ignore[no-untyped-def]
+    async def _log_requests(request: Request, call_next):
         start = time.perf_counter()
         try:
             response = await call_next(request)
@@ -287,15 +287,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise
 
         dur_ms = int((time.perf_counter() - start) * 1000)
-        logger.info(
-            "request",
-            extra={
-                "method": request.method,
-                "path": request.url.path,
-                "status": response.status_code,
-                "duration_ms": dur_ms,
-            },
-        )
+        content_type = (response.headers.get("content-type") or "").lower()
+        is_json = "application/json" in content_type
+
+        # Log misbehaving endpoints explicitly so UI failures can be correlated.
+        if response.status_code >= 400 or not is_json:
+            logger.warning(
+                "request non-json or error",
+                extra={
+                    "method": request.method,
+                    "path": request.url.path,
+                    "status": response.status_code,
+                    "duration_ms": dur_ms,
+                    "content_type": content_type,
+                },
+            )
+        else:
+            logger.info(
+                "request",
+                extra={
+                    "method": request.method,
+                    "path": request.url.path,
+                    "status": response.status_code,
+                    "duration_ms": dur_ms,
+                },
+            )
         return response
 
     # Dev CORS: allow the Vite dev server to call the API.
@@ -363,6 +379,45 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def health() -> dict[str, str]:
         # Keep the response shape stable for the UI health probe.
         return {"status": "ok"}
+
+    @app.get("/api/smoke")
+    def api_smoke() -> dict[str, Any]:
+        """Backend-only smoke: validates required endpoints exist and return JSON.
+
+        This is intentionally lightweight and does not require a valid run_id.
+        """
+
+        required = [
+            {"method": "GET", "path": "/api/health"},
+            {"method": "POST", "path": "/api/runs"},
+            {"method": "GET", "path": "/api/runs/{run_id}/status"},
+            {"method": "GET", "path": "/api/runs/{run_id}/summary"},
+            {"method": "GET", "path": "/api/runs/{run_id}/raw-reviews"},
+            {"method": "GET", "path": "/api/runs/{run_id}/analyzed-items"},
+            {"method": "GET", "path": "/api/runs/{run_id}/prioritized-themes"},
+            {"method": "GET", "path": "/api/runs/{run_id}/user-stories"},
+            {"method": "GET", "path": "/api/runs/{run_id}/jira-sim-results"},
+            {"method": "GET", "path": "/api/runs/{run_id}/notification-sim-results"},
+        ]
+
+        routes = []
+        for r in app.router.routes:
+            methods = getattr(r, "methods", None)
+            path = getattr(r, "path", None)
+            if not methods or not path:
+                continue
+            for m in methods:
+                routes.append({"method": m, "path": path})
+
+        def _exists(method: str, path: str) -> bool:
+            return any(rr["method"] == method and rr["path"] == path for rr in routes)
+
+        missing = [req for req in required if not _exists(req["method"], req["path"])]
+        ok = len(missing) == 0
+        if not ok:
+            logger.error("api smoke failed: missing routes", extra={"missing": missing})
+
+        return {"status": "ok" if ok else "fail", "missing": missing, "count": len(required)}
 
     # Compatibility: some clients probe `/api/runs` with GET as a reachability check.
     # The UI performs its own POST to create a run, so this is safe and minimal.

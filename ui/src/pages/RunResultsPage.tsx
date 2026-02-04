@@ -1,61 +1,68 @@
-import { useMemo, useState } from 'react'
-import { useParams } from 'react-router-dom'
-import { Box, Tab, Tabs, Typography } from '@mui/material'
+import { useMemo } from 'react'
+import { Link as RouterLink, useNavigate, useParams } from 'react-router-dom'
+import { Button, Stack, Typography } from '@mui/material'
 
 import { AppShell } from '../components/AppShell'
 
 import { ResultsDashboard } from '../sections/ResultsDashboard'
 import { FeatureRequestsAndJira } from '../sections/FeatureRequestsAndJira'
 
-function a11yProps(index: number) {
-  return {
-    id: `run-results-tab-${index}`,
-    'aria-controls': `run-results-tabpanel-${index}`,
-  }
-}
-
-function TabPanel(props: { value: number; index: number; children: React.ReactNode }) {
-  const { value, index, children } = props
-  return (
-    <div role="tabpanel" hidden={value !== index} id={`run-results-tabpanel-${index}`} aria-labelledby={`run-results-tab-${index}`}>
-      {value === index && <Box sx={{ pt: 2 }}>{children}</Box>}
-    </div>
-  )
-}
-
 export function RunResultsPage() {
+  const navigate = useNavigate()
   const { runId } = useParams()
   const resolvedRunId = useMemo(() => Number(runId), [runId])
-  const [tab, setTab] = useState(0)
+
+  const backToAnalyze = () => {
+    try {
+      window.localStorage.removeItem('pfl:lastRunId')
+    } catch {
+      // ignore
+    }
+    navigate('/')
+  }
 
   if (!Number.isFinite(resolvedRunId)) {
     return (
       <AppShell>
-        <Typography variant="h6">Invalid run id.</Typography>
+        <Stack spacing={2}>
+          <Typography variant="h6">Invalid run id.</Typography>
+          <Button variant="outlined" onClick={backToAnalyze}>
+            Back to Analyze
+          </Button>
+        </Stack>
       </AppShell>
     )
   }
 
   return (
     <AppShell>
-      <Typography variant="h4" sx={{ mb: 0.5 }}>
-        Results
-      </Typography>
-      <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-        Run ID: <b>{resolvedRunId}</b>
-      </Typography>
+      <Stack spacing={1} sx={{ mb: 2 }}>
+        <Stack direction="row" justifyContent="space-between" alignItems="center">
+          <Typography variant="h4">Results</Typography>
+          <Button variant="outlined" onClick={backToAnalyze}>
+            Back to Analyze
+          </Button>
+        </Stack>
+        <Typography variant="body2" color="text.secondary">
+          Run ID: <b>{resolvedRunId}</b>
+        </Typography>
+      </Stack>
 
-      <Tabs value={tab} onChange={(_, v) => setTab(v)} aria-label="run results tabs">
-        <Tab label="Overview" {...a11yProps(0)} />
-        <Tab label="Features & Jira" {...a11yProps(1)} />
-      </Tabs>
-
-      <TabPanel value={tab} index={0}>
+      {/* Single page layout (matches Screen 3 mock): overview + features/tickets/notification */}
+      <Stack spacing={3}>
         <ResultsDashboard runId={resolvedRunId} />
-      </TabPanel>
-      <TabPanel value={tab} index={1}>
         <FeatureRequestsAndJira runId={resolvedRunId} />
-      </TabPanel>
+
+        {/* Bottom action row (as in mock) */}
+        <Stack direction={{ xs: 'column', md: 'row' }} spacing={1} justifyContent="flex-end">
+          <Button component={RouterLink} to="/" variant="outlined">
+            Analyze More
+          </Button>
+          <Button component="a" href={`/api/runs/${resolvedRunId}/export`} variant="contained">
+            View Full Report
+          </Button>
+        </Stack>
+      </Stack>
     </AppShell>
   )
 }

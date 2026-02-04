@@ -229,7 +229,7 @@ export function ResultsDashboard(props: { runId: number }) {
       {/* Critical */}
       <Stack spacing={1}>
         <Typography variant="subtitle1" fontWeight={800}>
-          Critical Issues (P0)
+          CRITICAL ISSUES
         </Typography>
         <Divider />
 
@@ -244,36 +244,31 @@ export function ResultsDashboard(props: { runId: number }) {
                 <CardContent>
                   <Stack spacing={1}>
                     <Stack direction={{ xs: 'column', md: 'row' }} spacing={1} alignItems={{ md: 'center' }} justifyContent="space-between">
-                      <Typography variant="h6" fontWeight={800}>
-                        {c.theme}
-                      </Typography>
-                      <Stack direction="row" spacing={1} flexWrap="wrap">
-                        <Chip size="small" color={priorityChipColor(c.priority_bucket)} label={c.priority_bucket} />
-                        {c.sentiment && <Chip size="small" color={sentimentChipColor(c.sentiment)} label={c.sentiment} />}
-                        {c.type && <Chip size="small" variant="outlined" label={c.type} />}
+                      <Stack spacing={0.5}>
+                        <Typography variant="h6" fontWeight={800}>
+                          {c.theme}
+                        </Typography>
+                        {c.quotes.length > 0 && (
+                          <Typography variant="body2" color="text.secondary" sx={{ fontStyle: 'italic' }}>
+                            “{c.quotes[0]}”
+                            {c.quotes.length > 1 ? ` + “${c.quotes[1]}”` : ''}
+                          </Typography>
+                        )}
+                      </Stack>
+                      <Stack direction="row" spacing={1} flexWrap="wrap" justifyContent={{ xs: 'flex-start', md: 'flex-end' }}>
+                        {c.sentiment && <Chip size="small" color={sentimentChipColor(c.sentiment)} label={`Sentiment: ${c.sentiment}`} />}
+                        <Chip size="small" color={priorityChipColor(c.priority_bucket)} label={`Priority: ${c.priority_bucket}`} />
+                        {c.type && <Chip size="small" variant="outlined" label={`Type: ${c.type}`} />}
                       </Stack>
                     </Stack>
-
-                    {c.quotes.length > 0 && (
-                      <Stack spacing={0.5}>
-                        {c.quotes.map((q, idx) => (
-                          <Typography key={idx} variant="body2" color="text.secondary" sx={{ fontStyle: 'italic' }}>
-                            “{q}”
-                          </Typography>
-                        ))}
-                      </Stack>
-                    )}
 
                     {c.story && (
                       <Card variant="outlined" sx={{ bgcolor: 'background.default' }}>
                         <CardContent>
                           <Typography variant="subtitle2" fontWeight={800}>
-                            User story preview
+                            Generated User Story
                           </Typography>
-                          <Typography fontWeight={700} sx={{ mt: 0.5 }}>
-                            {c.story.title}
-                          </Typography>
-                          <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+                          <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5, whiteSpace: 'pre-wrap' }}>
                             {c.story.story}
                           </Typography>
                         </CardContent>
@@ -299,7 +294,7 @@ export function ResultsDashboard(props: { runId: number }) {
       {/* High priority */}
       <Stack spacing={1}>
         <Typography variant="subtitle1" fontWeight={800}>
-          High Priority (P1)
+          HIGH PRIORITY
         </Typography>
         <Divider />
 
@@ -318,8 +313,9 @@ export function ResultsDashboard(props: { runId: number }) {
                         {c.theme}
                       </Typography>
                       <Stack direction="row" spacing={1} flexWrap="wrap">
-                        <Chip size="small" color={priorityChipColor(c.priority_bucket)} label={c.priority_bucket} />
-                        {c.type && <Chip size="small" variant="outlined" label={c.type} />}
+                        {c.sentiment && <Chip size="small" color={sentimentChipColor(c.sentiment)} label={`Sentiment: ${c.sentiment}`} />}
+                        <Chip size="small" color={priorityChipColor(c.priority_bucket)} label={`Priority: ${c.priority_bucket}`} />
+                        {c.type && <Chip size="small" variant="outlined" label={`Type: ${c.type}`} />}
                       </Stack>
                     </Stack>
 
