@@ -97,70 +97,104 @@ export function ResultsDashboard(props: { runId: number }) {
   // The prioritized-themes endpoint only returns `priority_bucket` today, so a run can have
   // critical analyzed items even when *no* theme is bucketed as P0.
   //
-  // To ensure the section is never empty when critical issues exist, we:
-  // 1) Use P0/P1 from the prioritized themes when available.
-  // 2) Fall back to pulling the top themes for critical severity from the analyzed-items endpoint.
+  // To keep the UI useful even when prioritizer buckets are sparse, we:
+  // - Use P0/P1 from prioritized themes when present.
+  // - Fall back to building P0/P1 sections from analyzed-items severity when missing.
   const getThemeBucket = (t: (typeof themes)[number]) => normalizeBucket(t.priority_bucket)
 
   const criticalThemes = useMemo(() => themes.filter((t) => getThemeBucket(t) === 'P0'), [themes])
   const highThemes = useMemo(() => themes.filter((t) => getThemeBucket(t) === 'P1'), [themes])
 
   const [criticalFallbackThemes, setCriticalFallbackThemes] = useState<string[]>([])
+  const [highFallbackThemes, setHighFallbackThemes] = useState<string[]>([])
 
   const [criticalCards, setCriticalCards] = useState<ThemeCardModel[]>([])
   const [highCards, setHighCards] = useState<ThemeCardModel[]>([])
 
   const themeKeys = useMemo(
-    () => `${criticalThemes.map((t) => t.theme).join('|')}::${highThemes.map((t) => t.theme).join('|')}`,
-    [criticalThemes, highThemes]
+    () =>
+      `${criticalThemes.map((t) => t.theme).join('|')}::${highThemes.map((t) => t.theme).join('|')}::${criticalFallbackThemes.join('|')}::${highFallbackThemes.join('|')}`,
+    [criticalThemes, highThemes, criticalFallbackThemes, highFallbackThemes]
   )
 
-  // Compute the real critical themes from analyzed items when the run has critical issues
-  // but no P0 themes are produced by the prioritizer.
+  // Compute fallback P0/P1 themes from analyzed-items severity when the prioritizer doesn't emit them.
   useEffect(() => {
     let active = true
 
-    async function loadFallbackCriticalThemes() {
-      // If we already have P0 themes, no fallback needed.
-      if (criticalThemes.length > 0) {
-        if (active) setCriticalFallbackThemes([])
+    async function loadFallbackThemes() {
+      // If summary isn't loaded yet, do nothing.
+      const critCount = Number(summary?.critical_issues ?? 0)
+      if (!Number.isFinite(critCount)) {
+        if (active) {
+          setCriticalFallbackThemes([])
+          setHighFallbackThemes([])
+        }
         return
       }
 
-      // If summary isn't loaded yet, do nothing.
-      const critCount = Number(summary?.critical_issues ?? 0)
-      if (!Number.isFinite(critCount) || critCount <= 0) {
-        if (active) setCriticalFallbackThemes([])
+      // If we already have P0/P1 themes, no fallback needed.
+      const needCrit = criticalThemes.length === 0 && critCount > 0
+      const needHigh = highThemes.length === 0
+
+      if (!needCrit && !needHigh) {
+        if (active) {
+          setCriticalFallbackThemes([])
+          setHighFallbackThemes([])
+        }
         return
       }
 
       try {
         const items = await api.getAnalyzedItems(runId)
-        const counts = new Map<string, number>()
+
+        const criticalCounts = new Map<string, number>()
+        const highCounts = new Map<string, number>()
+
         for (const it of items) {
-          if (String(it.severity).toUpperCase() !== 'CRITICAL') continue
+          const sev = String(it.severity ?? '').trim().toUpperCase()
           const th = String(it.theme ?? '').trim()
           if (!th) continue
-          counts.set(th, (counts.get(th) ?? 0) + 1)
+
+          if (sev === 'CRITICAL') criticalCounts.set(th, (criticalCounts.get(th) ?? 0) + 1)
+          if (sev === 'HIGH') highCounts.set(th, (highCounts.get(th) ?? 0) + 1)
         }
 
-        const top = [...counts.entries()]
-          .sort((a, b) => b[1] - a[1])
-          .slice(0, 5)
-          .map(([t]) => t)
+        // P0 fallback: top themes by CRITICAL item count
+        const critTop = needCrit
+          ? [...criticalCounts.entries()]
+              .sort((a, b) => b[1] - a[1])
+              .slice(0, 5)
+              .map(([t]) => t)
+          : []
 
-        if (active) setCriticalFallbackThemes(top)
+        // P1 fallback: top themes by HIGH item count, excluding anything already in P0 (real or fallback)
+        const exclude = new Set<string>([...criticalThemes.map((t) => t.theme), ...critTop])
+        const highTop = needHigh
+          ? [...highCounts.entries()]
+              .filter(([t]) => !exclude.has(t))
+              .sort((a, b) => b[1] - a[1])
+              .slice(0, 5)
+              .map(([t]) => t)
+          : []
+
+        if (active) {
+          setCriticalFallbackThemes(critTop)
+          setHighFallbackThemes(highTop)
+        }
       } catch {
-        if (active) setCriticalFallbackThemes([])
+        if (active) {
+          setCriticalFallbackThemes([])
+          setHighFallbackThemes([])
+        }
       }
     }
 
-    loadFallbackCriticalThemes()
+    loadFallbackThemes()
 
     return () => {
       active = false
     }
-  }, [runId, summary?.critical_issues, criticalThemes.length])
+  }, [runId, summary?.critical_issues, criticalThemes.length, highThemes.length])
 
   useEffect(() => {
     let active = true
@@ -214,11 +248,16 @@ export function ResultsDashboard(props: { runId: number }) {
         .map((name) => themes.find((t) => t.theme === name))
         .filter(Boolean) as (typeof themes)[number][]
 
+      const fallbackHighThemes = highFallbackThemes
+        .map((name) => themes.find((t) => t.theme === name))
+        .filter(Boolean) as (typeof themes)[number][]
+
       const critSource = criticalThemes.length > 0 ? criticalThemes : fallbackCritThemes
+      const highSource = highThemes.length > 0 ? highThemes : fallbackHighThemes
 
       const [crit, high] = await Promise.all([
         Promise.all(critSource.map((t) => toCard(t, criticalThemes.length > 0 ? undefined : 'P0'))),
-        Promise.all(highThemes.map((t) => toCard(t))),
+        Promise.all(highSource.map((t) => toCard(t, highThemes.length > 0 ? undefined : 'P1'))),
       ])
 
       if (!active) return
@@ -231,7 +270,7 @@ export function ResultsDashboard(props: { runId: number }) {
     return () => {
       active = false
     }
-  }, [runId, themeKeys, storyByTheme, criticalFallbackThemes])
+  }, [runId, themeKeys, storyByTheme])
 
   async function onExport() {
     setExporting(true)

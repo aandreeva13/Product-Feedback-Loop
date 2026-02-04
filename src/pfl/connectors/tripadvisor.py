@@ -32,7 +32,17 @@ class TripadvisorConnector(Connector):
             for item in res.get("results", []):
                 url = item.get("url")
                 raw = item
+
+                # Tavily's `raw_content` is best-effort and is frequently empty for TripAdvisor.
+                # For the MVP we still want *some* review text so downstream analysis can run.
+                # Fall back to snippet/content/title when raw_content is unavailable.
                 raw_content = (item.get("raw_content") or "").strip()
+                if not raw_content:
+                    raw_content = (item.get("content") or "").strip()
+                if not raw_content:
+                    raw_content = (item.get("snippet") or "").strip()
+                if not raw_content:
+                    raw_content = (item.get("title") or "").strip()
                 if not raw_content:
                     continue
 

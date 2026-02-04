@@ -191,16 +191,23 @@ def _infer_step_statuses(
     # - waiting if step1 not done
     # - failed if pipeline recorded an error
     # - running if step1 done and analyzed < fetched
-    # - done only once analyzed_items >= raw_reviews
-    step2_done = step1_done and fetched > 0 and analyzed >= fetched
+    # - done once analyzed_items >= raw_reviews
+    #
+    # IMPORTANT: it is valid for some connectors to collect 0 rows (e.g. TripAdvisor via
+    # search API may return no raw_content). In that case, analysis should be treated as
+    # "skipped/done" so the pipeline can complete and the UI can proceed to results.
     if not step1_done:
         step2_state = "waiting"
+        step2_done = False
     elif run_error:
         step2_state = "failed"
-    elif step2_done:
+        step2_done = False
+    elif fetched == 0:
         step2_state = "done"
+        step2_done = True
     else:
-        step2_state = "running"
+        step2_done = analyzed >= fetched
+        step2_state = "done" if step2_done else "running"
 
     steps.append(
         StatusStep(
@@ -212,8 +219,10 @@ def _infer_step_statuses(
         )
     )
 
-    # Step 3: prioritizing requires at least 1 theme row, and step 2 must be done.
-    step3_done = step2_done and themes > 0
+    # Step 3: prioritizing
+    # Valid outcome: 0 themes (e.g. no analyzed items). In that case, treat as done so
+    # the run can progress to terminal state and results page.
+    step3_done = step2_done
     steps.append(
         StatusStep(
             index=3,
@@ -223,8 +232,9 @@ def _infer_step_statuses(
         )
     )
 
-    # Step 4: stories require at least 1 row, and step 3 must be done.
-    step4_done = step3_done and stories > 0
+    # Step 4: stories
+    # Valid outcome: 0 stories when there are 0 themes.
+    step4_done = step3_done
     steps.append(
         StatusStep(
             index=4,
@@ -234,8 +244,9 @@ def _infer_step_statuses(
         )
     )
 
-    # Step 5: jira sim requires at least 1 row, and step 4 must be done.
-    step5_done = step4_done and tickets > 0
+    # Step 5: jira sim
+    # Valid outcome: 0 tickets when there are 0 stories.
+    step5_done = step4_done
     steps.append(
         StatusStep(
             index=5,
